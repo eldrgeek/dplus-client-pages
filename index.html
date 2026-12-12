@@ -1,0 +1,451 @@
+<meta charset="utf-8">
+<title>D+ Client</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--
+  D+ / Concord client — a single standalone HTML file, zero dependencies.
+
+  It is a real DPlus node, not a mock:
+    · Ed25519 identity generated in-browser via WebCrypto (no libraries).
+    · Atoms canonicalised with RFC 8785 (JCS) + NFC, exactly as dplus/canonical.py.
+    · id = sha256(JCS(payload)); signature is over the RAW 32-byte digest (spec T1).
+    · Authenticates to the live rendezvous hub by Ed25519 challenge/response.
+    · Corpus lives in this browser. The hub is an untrusted pipe; every atom is
+      verified locally against its author's key before it is shown.
+
+  Layer map — this file is the seam between three designs:
+    Mark   protocol + transport (Concord): the atom envelope and the relay.
+    James  interface: Markdown+, three columns, sticky headers, one HTML file.
+    Mike   a running system with a public URL and AI agents as first-class authors.
+-->
+<style>
+:root{
+  --bg:#1a1c20; --panel:#212429; --panel2:#26292f; --line:#33373f;
+  --ink:#e8eaed; --dim:#9aa1ad; --faint:#6c7480;
+  --accent:#86efac; --accent2:#7dd3fc; --warn:#fca5a5; --agent:#c4b5fd;
+  --fs:15px; --density:10px; --radius:8px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+  font:var(--fs)/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{display:grid;grid-template-columns:64px 260px 1fr;height:100vh;overflow:hidden}
+
+/* ---- col 1: scope strip ---------------------------------------------- */
+#strip{background:#141619;border-right:1px solid var(--line);
+  display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 0;overflow-y:auto}
+.sicon{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;
+  font-size:18px;cursor:pointer;background:var(--panel2);color:var(--faint);
+  filter:grayscale(1);transition:.15s;border:1px solid transparent;user-select:none}
+.sicon:hover{filter:none;color:var(--ink);border-radius:12px}
+.sicon.on{filter:none;color:#141619;background:var(--accent);border-radius:12px}
+
+/* ---- col 2: topics + controls ---------------------------------------- */
+#side{background:var(--panel);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;overflow-y:auto}
+.sec{padding:12px 14px;border-bottom:1px solid var(--line)}
+.sec h4{margin:0 0 8px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);font-weight:600}
+.topic{padding:5px 8px;border-radius:6px;color:var(--dim);cursor:pointer;font-size:14px}
+.topic:hover{background:var(--panel2);color:var(--ink)}
+.topic.on{background:var(--panel2);color:var(--accent)}
+label.rw{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);margin:9px 0 3px}
+input[type=range]{width:100%;accent-color:var(--accent);height:18px}
+button{font:inherit;font-size:13px;padding:6px 11px;border-radius:6px;cursor:pointer;
+  background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button.primary{background:var(--accent);color:#141619;border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.kv{font-size:12px;color:var(--dim);word-break:break-all;margin:3px 0}
+.kv b{color:var(--ink);font-weight:600}
+
+/* ---- col 3: stream ---------------------------------------------------- */
+#main{display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+#sticky{position:sticky;top:0;z-index:5;background:linear-gradient(var(--panel2),var(--panel));
+  border-bottom:1px solid var(--line);padding:10px 18px;display:flex;
+  justify-content:space-between;align-items:center;gap:12px;flex:0 0 auto}
+#sticky .t{font-weight:600}
+#sticky .s{font-size:12px;color:var(--dim)}
+#stream{flex:1;overflow-y:auto;padding:14px 18px}
+.msg{padding:var(--density) 12px;border-radius:var(--radius);margin-bottom:6px;border:1px solid transparent}
+.msg:hover{background:var(--panel);border-color:var(--line)}
+.msg .h{display:flex;gap:8px;align-items:baseline;margin-bottom:2px}
+.msg .au{font-weight:600;color:var(--accent2)}
+.msg.byagent .au{color:var(--agent)}
+.msg .tag{font-size:10px;padding:1px 6px;border-radius:99px;background:#2f2a45;color:var(--agent);
+  text-transform:uppercase;letter-spacing:.06em}
+.msg .ts{font-size:11px;color:var(--faint)}
+.msg .bd{white-space:pre-wrap;word-wrap:break-word}
+.msg .bd code{background:var(--panel2);padding:1px 5px;border-radius:4px}
+.msg .pv{font-size:11px;color:var(--faint);margin-top:5px;display:none;font-family:ui-monospace,monospace}
+.msg.open .pv{display:block}
+.ok{color:var(--accent)} .bad{color:var(--warn)} .muted{color:var(--faint)}
+#compose{border-top:1px solid var(--line);padding:10px 18px;background:var(--panel);flex:0 0 auto}
+textarea{width:100%;background:var(--panel2);color:var(--ink);border:1px solid var(--line);
+  border-radius:var(--radius);padding:10px;font:inherit;resize:vertical;min-height:62px}
+textarea:focus{outline:none;border-color:var(--accent)}
+.cbar{display:flex;justify-content:space-between;align-items:center;margin-top:7px;gap:10px}
+select{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px}
+#log{font-size:11px;color:var(--faint);font-family:ui-monospace,monospace;max-height:96px;overflow-y:auto;padding:8px 14px;border-top:1px solid var(--line)}
+a{color:var(--accent2)}
+</style>
+
+<div id="strip"></div>
+
+<div id="side">
+  <div class="sec">
+    <h4>Identity</h4>
+    <div class="kv"><b>Name</b> <span id="idName">—</span></div>
+    <div class="kv"><b>Fingerprint</b><br><span class="mono" id="idFp">no identity</span></div>
+    <div class="row" style="margin-top:8px">
+      <button id="bGen">Generate</button>
+      <button id="bEnroll">Enrollment line</button>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h4>Hub</h4>
+    <div class="kv"><b>Status</b> <span id="hubState" class="muted">unknown</span></div>
+    <div class="kv"><b>Stored</b> <span id="hubStored">—</span></div>
+    <div class="row" style="margin-top:8px">
+      <button id="bSync" class="primary">Sync now</button>
+      <button id="bHealth">Health</button>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h4>Topics</h4>
+    <div id="topics"></div>
+  </div>
+
+  <div class="sec">
+    <h4>Display</h4>
+    <label class="rw"><span>Font size</span><span id="vFs">15</span></label>
+    <input type="range" id="rFs" min="12" max="22" value="15">
+    <label class="rw"><span>Density</span><span id="vDn">10</span></label>
+    <input type="range" id="rDn" min="2" max="20" value="10">
+    <label class="rw"><span>Provenance</span><span id="vPv">off</span></label>
+    <input type="range" id="rPv" min="0" max="1" value="0">
+  </div>
+
+  <div class="sec">
+    <h4>Corpus</h4>
+    <div class="kv"><b>Atoms</b> <span id="nAtoms">0</span> · <b>verified</b> <span id="nVer">0</span></div>
+    <div class="row" style="margin-top:8px">
+      <button id="bJsonl">Export .jsonl</button>
+      <button id="bMd">Export .md</button>
+    </div>
+  </div>
+</div>
+
+<div id="main">
+  <div id="sticky">
+    <div><div class="t" id="scopeT">founders-dm</div><div class="s" id="scopeS">local-first · every atom verified in this browser</div></div>
+    <div class="s mono" id="hubUrl"></div>
+  </div>
+  <div id="stream"></div>
+  <div id="compose">
+    <textarea id="ta" placeholder="Write markdown. Enter sends, Shift+Enter newlines."></textarea>
+    <div class="cbar">
+      <div class="row">
+        <select id="asWho">
+          <option value="human">Post as me (human)</option>
+          <option value="agent">Post as my AI agent</option>
+        </select>
+        <select id="topicSel"></select>
+      </div>
+      <button id="bSend" class="primary">Sign &amp; append</button>
+    </div>
+  </div>
+  <div id="log"></div>
+</div>
+
+<script>
+const HUB   = location.hostname==='localhost' ? 'https://vps.mike-wolf.com/dplus'
+                                              : 'https://vps.mike-wolf.com/dplus';
+// Two different things that both get called "scope":
+//   SCOPE_ID   the genesis atom's id — this is what goes INSIDE the envelope (Spec 01 §4).
+//   SCOPE_NAME the hub's bucket label — this is what goes in the /rz/* query string.
+// Conflating them is rejected by the hub as "scope does not match configured genesis id".
+const SCOPE_ID   = '85becbef3bbd3805f41cca2ee8191e7fd593eb6f56401d7fe3ac319920937c27';
+const SCOPE_NAME = 'founders-dm';
+const SCOPE = SCOPE_NAME;
+const LS    = 'dplus.v1.';
+const TOPICS = ['all','protocol','interface','ainjel','ops'];
+
+const $  = s => document.querySelector(s);
+const enc = new TextEncoder();
+function log(m,cls){ const d=document.createElement('div'); if(cls) d.className=cls;
+  d.textContent = new Date().toLocaleTimeString()+'  '+m; $('#log').prepend(d); }
+
+/* ── RFC 8785 (JCS) — byte-identical to dplus/canonical.py ───────────── */
+function nfc(v){
+  if (typeof v==='string') return v.normalize('NFC');
+  if (Array.isArray(v)) return v.map(nfc);
+  if (v && typeof v==='object'){ const o={}; for(const k of Object.keys(v)) o[k.normalize('NFC')]=nfc(v[k]); return o; }
+  return v;
+}
+function jcs(v){
+  if (v===null) return 'null';
+  if (typeof v==='boolean') return v?'true':'false';
+  if (typeof v==='number'){ if(!Number.isFinite(v)) throw new Error('non-finite number'); return JSON.stringify(v); }
+  if (typeof v==='string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '['+v.map(jcs).join(',')+']';
+  if (typeof v==='object'){
+    // JCS orders keys by UTF-16 code unit — JS default sort does exactly this.
+    return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+jcs(v[k])).join(',')+'}';
+  }
+  throw new Error('unsupported type in atom');
+}
+const canonical = v => enc.encode(jcs(nfc(v)));
+
+/* ── bytes/base64/hex ────────────────────────────────────────────────── */
+const hex  = b => [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const unhex= h => new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));
+const b64  = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+const unb64= s => Uint8Array.from(atob(s.replace(/^b64:/,'')), c=>c.charCodeAt(0));
+const sha256 = async b => new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+
+/* ── identity ────────────────────────────────────────────────────────── */
+let ID = null;   // {name, fp, author, pubHex, priv:CryptoKey, pub:CryptoKey}
+
+async function importIdentity(pkcs8b64, name){
+  const priv = await crypto.subtle.importKey('pkcs8', unb64(pkcs8b64), {name:'Ed25519'}, true, ['sign']);
+  const pubHex = localStorage.getItem(LS+'pub');
+  const pub = await crypto.subtle.importKey('raw', unhex(pubHex), {name:'Ed25519'}, true, ['verify']);
+  const fp = hex(await sha256(unhex(pubHex)));
+  ID = {name, fp, author:'ed25519:'+fp, pubHex, priv, pub};
+  paintIdentity();
+}
+async function generateIdentity(){
+  const name = prompt('Display name for this identity:', 'Wolf') || 'anon';
+  const kp = await crypto.subtle.generateKey({name:'Ed25519'}, true, ['sign','verify']);
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const pkcs8 = b64(await crypto.subtle.exportKey('pkcs8', kp.privateKey));
+  localStorage.setItem(LS+'pub', hex(raw));
+  localStorage.setItem(LS+'priv', pkcs8);
+  localStorage.setItem(LS+'name', name);
+  const fp = hex(await sha256(raw));
+  ID = {name, fp, author:'ed25519:'+fp, pubHex:hex(raw), priv:kp.privateKey, pub:kp.publicKey};
+  paintIdentity();
+  log('identity generated · fp '+fp.slice(0,8), 'ok');
+}
+function paintIdentity(){
+  $('#idName').textContent = ID ? ID.name : '—';
+  $('#idFp').textContent   = ID ? ID.fp : 'no identity';
+  $('#bSend').disabled = !ID;
+}
+
+/* ── atoms ───────────────────────────────────────────────────────────── */
+async function makeAtom({kind='message', body, refs=[], agent=null}){
+  const payload = {
+    v:0, kind, scope:SCOPE_ID, author:ID.author,
+    agent, import:null,
+    ts:new Date().toISOString().replace(/\.\d{3}Z$/,'Z'),
+    refs, body
+  };
+  const digest = await sha256(canonical(payload));          // id bytes
+  const id  = hex(digest);
+  const sig = await crypto.subtle.sign({name:'Ed25519'}, ID.priv, digest);  // T1: sign raw digest
+  return Object.assign({}, payload, {id, sig:'b64:'+b64(sig)});
+}
+// Trust is the signature, never the transport.
+async function verifyAtom(atom, pubKeyFor){
+  try{
+    // Strip id, sig AND our own bookkeeping fields (_sent…) — anything extra in the
+    // payload changes the canonical bytes and silently fails every signature.
+    const payload = {};
+    for (const k of Object.keys(atom)) if (k!=='id' && k!=='sig' && k[0]!=='_') payload[k]=atom[k];
+    const {id, sig} = atom;
+    const recomputed = hex(await sha256(canonical(payload)));
+    if (recomputed !== id) return false;
+    const pk = await pubKeyFor(atom.author);
+    if (!pk) return null;                                   // unknown author, cannot judge
+    return await crypto.subtle.verify({name:'Ed25519'}, pk, unb64(sig), unhex(id));
+  }catch(e){ return false; }
+}
+const pubCache = new Map();
+async function pubKeyFor(author){
+  if (ID && author===ID.author) return ID.pub;
+  if (pubCache.has(author)) return pubCache.get(author);
+  const stored = JSON.parse(localStorage.getItem(LS+'peers')||'{}')[author];
+  if (!stored) return null;
+  const k = await crypto.subtle.importKey('raw', unhex(stored), {name:'Ed25519'}, true, ['verify']);
+  pubCache.set(author, k); return k;
+}
+
+/* ── local-first corpus ──────────────────────────────────────────────── */
+let CORPUS = JSON.parse(localStorage.getItem(LS+'corpus')||'[]');
+const saveCorpus = () => localStorage.setItem(LS+'corpus', JSON.stringify(CORPUS));
+function addAtoms(list){
+  const have = new Set(CORPUS.map(a=>a.id));
+  let n=0; for(const a of list){ if(a && a.id && !have.has(a.id)){ CORPUS.push(a); have.add(a.id); n++; } }
+  CORPUS.sort((a,b)=> (a.ts===b.ts ? a.id.localeCompare(b.id) : a.ts.localeCompare(b.ts)));
+  if(n) saveCorpus();
+  return n;
+}
+
+/* ── hub protocol: hello → auth → token ──────────────────────────────── */
+let TOKEN=null, TOKEN_AT=0;
+async function hubFetch(path, opts={}){
+  const r = await fetch(HUB+path, opts);
+  const t = await r.text();
+  let j; try{ j=JSON.parse(t); }catch{ j={error:t.slice(0,120)}; }
+  if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+  return j;
+}
+async function health(){
+  const h = await hubFetch('/rz/health');
+  $('#hubState').textContent = h.ok ? 'online' : 'error';
+  $('#hubState').className   = h.ok ? 'ok' : 'bad';
+  $('#hubStored').textContent = (h.stored && h.stored[SCOPE] != null) ? h.stored[SCOPE] : '—';
+  return h;
+}
+async function authenticate(){
+  if (TOKEN && Date.now()-TOKEN_AT < 50*60*1000) return TOKEN;
+  if (!ID) throw new Error('no identity');
+  const {nonce} = await hubFetch('/rz/hello', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({author:ID.author})});
+  const sig = await crypto.subtle.sign({name:'Ed25519'}, ID.priv, unb64(nonce));
+  const {token} = await hubFetch('/rz/auth', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({author:ID.author, nonce, sig:'b64:'+b64(sig)})});
+  TOKEN=token; TOKEN_AT=Date.now();
+  log('authenticated to hub','ok');
+  return token;
+}
+async function sync(){
+  try{
+    await health();
+    const tok = await authenticate();
+    const H = {'Authorization':'Bearer '+tok,'Content-Type':'application/json'};
+
+    const unsent = CORPUS.filter(a=>!a._sent);
+    if (unsent.length){
+      const r = await hubFetch('/rz/atoms', {method:'POST', headers:H,
+        body:JSON.stringify({atoms:unsent.map(({_sent,_ver,...a})=>a)})});
+      unsent.forEach(a=>a._sent=true); saveCorpus();
+      log(`pushed ${unsent.length} · added ${(r.added||[]).length} dup ${(r.duplicates||[]).length} rejected ${(r.rejected||[]).length}`,
+          (r.rejected||[]).length?'bad':'ok');
+      if((r.rejected||[]).length) log('reject: '+JSON.stringify(r.rejected[0]),'bad');
+    }
+    const {atoms} = await hubFetch('/rz/atoms?scope='+encodeURIComponent(SCOPE_NAME)+'&limit=500', {headers:H});
+    // anything the hub already holds is by definition already pushed
+    (atoms||[]).forEach(a=>a._sent=true);
+    const n = addAtoms(atoms||[]);
+    log(`pulled ${(atoms||[]).length} · ${n} new`);
+    await render(); await health();
+  }catch(e){
+    $('#hubState').textContent='error'; $('#hubState').className='bad';
+    log('sync failed: '+e.message,'bad');
+  }
+}
+
+/* ── render ──────────────────────────────────────────────────────────── */
+let TOPIC='all';
+const esc = s => s.replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function md(s){
+  return esc(s)
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
+    .replace(/(^|\s)\*([^*]+)\*/g,'$1<i>$2</i>')
+    .replace(/(https?:\/\/\S+)/g,'<a href="$1" target="_blank" rel="noopener">$1</a>');
+}
+async function render(){
+  const el = $('#stream'); el.innerHTML='';
+  let verified=0;
+  const list = CORPUS.filter(a => TOPIC==='all' || (a.body&&a.body.topic)===TOPIC);
+  for (const a of list){
+    const v = await verifyAtom(a, pubKeyFor);
+    if (v===true) verified++;
+    const isAgent = !!a.agent;
+    const d = document.createElement('div');
+    d.className = 'msg'+(isAgent?' byagent':'')+($('#rPv').value==='1'?' open':'');
+    const who = isAgent ? (a.agent.name||'agent') : shortAuthor(a.author);
+    const mark = v===true ? '<span class="ok" title="signature verified">✓</span>'
+              : v===null  ? '<span class="muted" title="author key not held locally">?</span>'
+                          : '<span class="bad" title="VERIFICATION FAILED">✗</span>';
+    d.innerHTML =
+      `<div class="h"><span class="au">${esc(who)}</span>`+
+      (isAgent?`<span class="tag">on behalf of ${esc(shortAuthor(a.author))}</span>`:'')+
+      `<span class="ts">${esc(a.ts)}</span>${mark}</div>`+
+      `<div class="bd">${md((a.body&&a.body.text)||'')}</div>`+
+      `<div class="pv">id ${a.id.slice(0,16)}… · kind ${esc(a.kind)} · topic ${esc((a.body&&a.body.topic)||'—')} · refs ${a.refs.length}</div>`;
+    d.onclick = ()=> d.classList.toggle('open');
+    el.appendChild(d);
+  }
+  $('#nAtoms').textContent = CORPUS.length;
+  $('#nVer').textContent   = verified;
+  el.scrollTop = el.scrollHeight;
+}
+const NAMES = JSON.parse(localStorage.getItem(LS+'names')||'{}');
+function shortAuthor(a){
+  if (ID && a===ID.author) return ID.name;
+  return NAMES[a] || ('ed25519:'+a.slice(8,16)+'…');
+}
+
+/* ── exports (local-first means you can always walk away) ────────────── */
+function download(name, text, type){
+  const u = URL.createObjectURL(new Blob([text],{type}));
+  const a = Object.assign(document.createElement('a'),{href:u,download:name});
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u);
+}
+const toJsonl = () => CORPUS.map(({_sent,_ver,...a})=>jcs(nfc(a))).join('\n')+'\n';
+const toMd = () => CORPUS.map(a =>
+  `### ${shortAuthor(a.author)}${a.agent?' (agent: '+(a.agent.name||'?')+')':''} — ${a.ts}\n\n${(a.body&&a.body.text)||''}\n`).join('\n');
+
+/* ── wiring ──────────────────────────────────────────────────────────── */
+TOPICS.forEach(t=>{
+  const d=document.createElement('div'); d.className='topic'+(t==='all'?' on':''); d.textContent='# '+t;
+  d.onclick=()=>{ TOPIC=t; [...$('#topics').children].forEach(c=>c.classList.remove('on')); d.classList.add('on');
+    $('#scopeT').textContent = t==='all' ? SCOPE : SCOPE+' / '+t; render(); };
+  $('#topics').appendChild(d);
+  if(t!=='all'){ const o=document.createElement('option'); o.value=t; o.textContent='#'+t; $('#topicSel').appendChild(o); }
+});
+[['#strip','◆ '+SCOPE]].forEach(()=>{});
+const si=document.createElement('div'); si.className='sicon on'; si.textContent='◆'; si.title=SCOPE;
+$('#strip').appendChild(si);
+const si2=document.createElement('div'); si2.className='sicon'; si2.textContent='⚙'; si2.title='settings — sliders in column two';
+$('#strip').appendChild(si2);
+
+$('#hubUrl').textContent = HUB;
+$('#rFs').oninput = e => { document.documentElement.style.setProperty('--fs', e.target.value+'px'); $('#vFs').textContent=e.target.value; };
+$('#rDn').oninput = e => { document.documentElement.style.setProperty('--density', e.target.value+'px'); $('#vDn').textContent=e.target.value; };
+$('#rPv').oninput = e => { $('#vPv').textContent = e.target.value==='1'?'on':'off'; render(); };
+$('#bGen').onclick = generateIdentity;
+$('#bEnroll').onclick = () => {
+  if(!ID) return alert('Generate an identity first.');
+  const line = `${ID.name}.${ID.fp.slice(0,8)}.pub  ->  ${ID.pubHex}`;
+  navigator.clipboard?.writeText(ID.pubHex);
+  alert('Public key copied.\n\nAn operator drops this into the hub founders/ dir as:\n\n'+line+
+        '\n\nOnly the PUBLIC key leaves this browser. The private key never does.');
+};
+$('#bHealth').onclick = () => health().then(h=>log('health: '+JSON.stringify(h.stored))).catch(e=>log('health failed: '+e.message,'bad'));
+$('#bSync').onclick = sync;
+$('#bJsonl').onclick = () => download('dplus-corpus.jsonl', toJsonl(), 'application/x-ndjson');
+$('#bMd').onclick   = () => download('dplus-corpus.md', toMd(), 'text/markdown');
+
+async function send(){
+  const text = $('#ta').value.trim(); if(!text || !ID) return;
+  const agent = $('#asWho').value==='agent'
+    ? {name:'Dee', model:'claude', role:'assistant'}    // Mark's envelope already has this field
+    : null;
+  const atom = await makeAtom({body:{text, topic:$('#topicSel').value||'protocol', format:'markdown'}, agent});
+  addAtoms([atom]); $('#ta').value='';
+  await render();
+  log('signed atom '+atom.id.slice(0,12)+'…','ok');
+  sync();
+}
+$('#bSend').onclick = send;
+$('#ta').onkeydown = e => { if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); } };
+
+(async function boot(){
+  const pk = localStorage.getItem(LS+'priv');
+  if (pk) { try{ await importIdentity(pk, localStorage.getItem(LS+'name')||'me'); }catch(e){ log('identity load failed','bad'); } }
+  paintIdentity();
+  if (!crypto.subtle.generateKey) log('WebCrypto unavailable','bad');
+  try{ await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']); }
+  catch(e){ log('This browser lacks WebCrypto Ed25519 — needs Chrome 137+/Safari 17+/Firefox 129+','bad'); }
+  await render();
+  health().catch(()=>log('hub unreachable','bad'));
+})();
+</script>
